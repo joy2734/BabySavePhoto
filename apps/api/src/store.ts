@@ -1,33 +1,29 @@
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { openStore } from './database.js';
+import { resolve } from 'node:path';
 
 export type User = { id: string; email: string; name: string; passwordHash: string; createdAt: string };
 export type Child = { id: string; ownerId: string; memberIds: string[]; name: string; birthDate: string | null; dueDate?: string; avatar?: string; createdAt: string };
 export type Comment = { id: string; userId: string; name: string; body: string; createdAt: string };
 export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; videoType?: 'video/mp4' | 'video/quicktime'; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: Comment[]; createdAt: string };
 export type Care = { id: string; childId: string; ownerId: string; type: 'feeding' | 'sleep' | 'diaper'; startedAt: string; endedAt?: string; detail: string; amountMl?: number; memo: string; createdAt: string };
-type Session = { token: string; userId: string; expiresAt: string };
+type Session = { pushToken?: string; language?: string; token: string; userId: string; expiresAt: string };
 export type Invite = { code: string; childId: string; expiresAt: string };
-export type Notification = { id: string; userId: string; childId: string; photoId?: string; message: string; createdAt: string; readAt?: string };
+export type Notification = { postId?: string; actorId?: string; english?: string; id: string; userId: string; childId: string; photoId?: string; message: string; createdAt: string; readAt?: string };
 export type DiaryEntry = { id: string; childId: string; date: string; body: string; createdAt: string };
-type Database = { diary: DiaryEntry[]; users: User[]; children: Child[]; photos: Photo[]; care: Care[]; sessions: Session[]; invites: Invite[]; notifications: Notification[] };
+export type Post = { id: string; childId: string; authorId: string; kind: 'news' | 'growth' | 'notice'; body: string; photoId?: string; likes: string[]; comments: Comment[]; createdAt: string };
+type Database = { posts: Post[]; diary: DiaryEntry[]; users: User[]; children: Child[]; photos: Photo[]; care: Care[]; sessions: Session[]; invites: Invite[]; notifications: Notification[] };
 
 const file = resolve(process.env.DATA_FILE ?? 'data/app.json');
-const empty = (): Database => ({ diary: [], users: [], children: [], photos: [], care: [], sessions: [], invites: [], notifications: [] });
-let db: Database;
-try { db = { ...empty(), ...JSON.parse(readFileSync(file, 'utf8')) }; } catch (error) {
-  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  db = empty();
-}
-
+const empty = (): Database => ({ posts: [], diary: [], users: [], children: [], photos: [], care: [], sessions: [], invites: [], notifications: [] });
+const storage = openStore(resolve(process.env.SQLITE_FILE || file + '.sqlite'), file, empty);
+const db = storage.state;
 export function data() { return db; }
-export function save() {
-  mkdirSync(dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify(db), { mode: 0o600 });
-  renameSync(temporary, file);
+export function withImage(photo: Photo): Photo {
+  return photo.videoType ? photo : { ...photo, dataUri: storage.image(photo.id) };
 }
+export const save = storage.save;
+export const closeStore = storage.close;
 export function id() { return randomUUID(); }
 export function hashPassword(password: string) {
   const salt = randomBytes(16).toString('hex');

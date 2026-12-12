@@ -28,6 +28,8 @@
     },
     "plugins": [
       "expo-router",
+      "expo-notifications",
+      "expo-localization",
       [
         "expo-image-picker",
         {

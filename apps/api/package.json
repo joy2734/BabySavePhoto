@@ -5,15 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
+    "backup": "tsx src/backup.ts",
     "start": "tsx src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsc --noEmit false --outDir dist-check && node dist-check/app.test.js"
   },
   "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "express": "^4.21.2",
-    "helmet": "^8.1.0"
+    "helmet": "^8.1.0",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

@@ -10,3 +10,10 @@ dist-check/
 *.log
 .npm-cache/
 apps/api/data/
+
+*.sqlite
+*.sqlite-*
+google-services.json
+GoogleService-Info.plist
+*.p8
+*.jks

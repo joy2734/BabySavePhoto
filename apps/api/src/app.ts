@@ -1,9 +1,13 @@
+import { accountRoutes } from './account.js';
+import { notify, pushRoutes } from './push.js';
+import { familyRoutes } from './family.js';
+import { InvalidPicture, renderStory } from './growth.js';
 import { isVideo, removeVideo, storeVideo, videoPath } from './video.js';
 import { randomBytes } from 'node:crypto';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
 import helmet from 'helmet';
-import { createSession, data, hashPassword, id, publicUser, save, userForToken, verifyPassword, type Care } from './store.js';
+import { withImage, createSession, data, hashPassword, id, publicUser, save, userForToken, verifyPassword, type Care, type Photo } from './store.js';
 
 const fail = (res: Response, status: number, code: string, message: string) => res.status(status).json({ error: { code, message } });
 const field = (value: unknown, max = 200) => typeof value === 'string' ? value.trim().slice(0, max) : '';
@@ -12,8 +16,6 @@ const validTime = (value: string) => !!value && !Number.isNaN(Date.parse(value))
 const ownsChild = (userId: string, childId: string) => data().children.some((child) => child.id === childId && child.ownerId === userId);
 const canViewChild = (userId: string, childId: string) => data().children.some((child) => child.id === childId && (child.ownerId === userId || child.memberIds?.includes(userId)));
 const canViewPhoto = (userId: string, photo: { ownerId: string; childId: string; visibility?: string }) => photo.ownerId === userId || (photo.visibility === 'family' && canViewChild(userId, photo.childId));
-const notify = (userId: string, childId: string, message: string, photoId?: string) => data().notifications.push({ id: id(), userId, childId, ...(photoId ? { photoId } : {}), message, createdAt: new Date().toISOString() });
-
 function validImageData(image: unknown): image is string {
   if (typeof image !== 'string') return false;
   const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image);
@@ -66,6 +68,13 @@ export function createApp() {
     if (!user) return fail(res, 401, 'UNAUTHORIZED', '다시 로그인해 주세요.');
     res.locals.user = user; res.locals.token = token; next();
   });
+  app.use('/api', (_req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  });
+  accountRoutes(app);
+  familyRoutes(app);
+  pushRoutes(app);
   app.get('/api/me', (_req, res) => res.json({ user: publicUser(res.locals.user) }));
   app.patch('/api/me', (req, res) => {
     const value = req.body?.name;
@@ -84,11 +93,12 @@ export function createApp() {
     const userId = res.locals.user.id;
     const notifications = data().notifications.filter((item) => {
       if (item.userId !== userId) return false;
+      if (item.postId) return canViewChild(userId, item.childId) && data().posts.some(p => p.id === item.postId);
       if (!item.photoId) return true;
       const photo = data().photos.find((candidate) => candidate.id === item.photoId);
       return !!photo && canViewPhoto(userId, photo);
     }).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 100);
-    return res.json({ notifications });
+    return res.json({ notifications: notifications.map(({ actorId, ...item }) => item) });
   });
   app.patch('/api/notifications/:id/read', (req, res) => {
     const notification = data().notifications.find((item) => item.id === req.params.id && item.userId === res.locals.user.id);
@@ -136,13 +146,13 @@ export function createApp() {
     if (child.ownerId === res.locals.user.id || child.memberIds?.includes(res.locals.user.id)) return fail(res, 409, 'ALREADY_JOINED', '이미 참여한 앨범입니다.');
     (child.memberIds ??= []).push(res.locals.user.id);
     data().invites = data().invites.filter((item) => item.code !== code);
-    notify(child.ownerId, child.id, `${res.locals.user.name}님이 ${child.name}의 가족 앨범에 참여했어요.`);
+    notify(child.ownerId, child.id, `${res.locals.user.name}님이 ${child.name}의 가족 앨범에 참여했어요.`, undefined, undefined, res.locals.user.id, 'A family member joined the album.');
     save(); return res.json({ child });
   });
   app.get('/api/children/:id/members', (req, res) => {
     if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
     const child = data().children.find((item) => item.id === req.params.id)!;
-    return res.json({ members: data().users.filter((user) => user.id === child.ownerId || child.memberIds?.includes(user.id)).map(publicUser) });
+    return res.json({ members: data().users.filter((user) => user.id === child.ownerId || child.memberIds?.includes(user.id)).map(({ id, name }) => ({ id, name })) });
   });
 
   app.post('/api/children/:id/videos', (req, res, next) => {
@@ -152,17 +162,51 @@ export function createApp() {
     const videoType = req.get('Content-Type')?.split(';')[0];
     if ((videoType !== 'video/mp4' && videoType !== 'video/quicktime') || !Buffer.isBuffer(req.body) || !isVideo(req.body))
       return fail(res, 400, 'INVALID_VIDEO', 'MP4 또는 MOV 동영상을 선택해 주세요.');
+    return saveVideo(res, req.params.id, videoType, req.body);
+  });
+
+  function saveVideo(res: Response, childId: string, videoType: NonNullable<Photo['videoType']>, bytes: Buffer, caption = '') {
     const now = new Date().toISOString();
-    const photo: import('./store.js').Photo = {
-      id: id(), childId: req.params.id, ownerId: res.locals.user.id, videoType, dataUri: '',
-      takenAt: now, createdAt: now, caption: '', favorite: false, visibility: 'private', likes: [], comments: [],
+    const photo: Photo = {
+      id: id(), childId, ownerId: res.locals.user.id, videoType, dataUri: '',
+      takenAt: now, createdAt: now, caption, favorite: false, visibility: 'private', likes: [], comments: [],
     };
-    storeVideo(photo.id, req.body);
+    storeVideo(photo.id, bytes);
     data().photos.push(photo);
     try { save(); }
-    catch (error) { data().photos.pop(); removeVideo(photo.id); throw error; }
-    return res.status(201).json({ photo });
+    catch (error) { removeVideo(photo.id); throw error; }
+    return res.status(201).json({ photo: withImage(photo) });
+  }
+
+  let rendering = false;
+  app.post('/api/children/:id/growth-videos', async (req, res, next) => {
+    const childId = req.params.id;
+    const userId = res.locals.user.id;
+    const ids: unknown = req.body?.photoIds;
+    if (!canViewChild(userId, childId)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
+    if (!Array.isArray(ids) || ids.length < 2 || ids.length > 30 || new Set(ids).size !== ids.length || !ids.every(value => typeof value === 'string'))
+      return fail(res, 400, 'INVALID_INPUT', '서로 다른 사진 2~30장을 선택해 주세요.');
+    const pictures = data().photos.filter(item => item.childId === childId && item.ownerId === userId && !item.videoType && ids.includes(item.id))
+      .sort((a, b) => a.takenAt.localeCompare(b.takenAt));
+    if (pictures.length !== ids.length) return fail(res, 404, 'NOT_FOUND', '직접 등록한 사진만 사용할 수 있습니다.');
+    if (rendering) return fail(res, 429, 'BUSY', '다른 영상이 제작 중입니다. 잠시 후 다시 시도해 주세요.');
+    rendering = true;
+    const controller = new AbortController();
+    res.once('close', () => controller.abort());
+    try {
+      const bytes = await renderStory(pictures, controller.signal);
+      if (res.destroyed) return;
+      if (!userForToken(res.locals.token)) return fail(res, 401, 'SESSION_EXPIRED', '다시 로그인해 주세요.');
+      if (!canViewChild(userId, childId) || pictures.some(item => !data().photos.includes(item)))
+        return fail(res, 409, 'CHANGED', '앨범이 변경되었습니다. 사진을 다시 선택해 주세요.');
+      return saveVideo(res, childId, 'video/mp4', bytes, '성장 이야기 · 사진 ' + pictures.length + '장');
+    } catch (error) {
+      if (res.destroyed) return;
+      if (error instanceof InvalidPicture) return fail(res, 422, 'INVALID_IMAGE', error.message);
+      return next(error);
+    } finally { rendering = false; }
   });
+
   app.get('/api/photos/:id/video', (req, res) => {
     const item = data().photos.find(photo => photo.id === req.params.id && canViewPhoto(res.locals.user.id, photo));
     if (!item?.videoType) return fail(res, 404, 'NOT_FOUND', '동영상을 찾을 수 없습니다.');
@@ -172,7 +216,7 @@ export function createApp() {
 
   app.get('/api/children/:id/photos', (req, res) => {
     if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
-    return res.json({ photos: data().photos.filter((photo) => photo.childId === req.params.id && canViewPhoto(res.locals.user.id, photo)).sort((a, b) => b.takenAt.localeCompare(a.takenAt)) });
+    return res.json({ photos: data().photos.filter((photo) => photo.childId === req.params.id && (req.query.visibility !== 'family' || photo.visibility === 'family') && canViewPhoto(res.locals.user.id, photo)).sort((a, b) => b.takenAt.localeCompare(a.takenAt)).map(withImage) });
   });
   app.post('/api/children/:id/photos', (req, res) => {
     if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
@@ -180,7 +224,7 @@ export function createApp() {
     if (!validImageData(image)) return fail(res, 400, 'INVALID_IMAGE', '4.5MB 이하 JPEG, PNG 또는 WebP 사진을 선택해 주세요.');
     const takenAt = validTime(req.body?.takenAt) ? new Date(req.body.takenAt).toISOString() : new Date().toISOString();
     const photo = { id: id(), childId: req.params.id, ownerId: res.locals.user.id, dataUri: image, takenAt, caption: field(req.body?.caption, 500), favorite: false, visibility: 'private' as const, likes: [], comments: [], createdAt: new Date().toISOString() };
-    data().photos.push(photo); save(); return res.status(201).json({ photo });
+    data().photos.push(photo); save(); return res.status(201).json({ photo: withImage(photo) });
   });
   app.patch('/api/photos/:id', (req, res) => {
     const photo = data().photos.find((item) => item.id === req.params.id && item.ownerId === res.locals.user.id);
@@ -188,14 +232,13 @@ export function createApp() {
     if (typeof req.body?.favorite === 'boolean') photo.favorite = req.body.favorite;
     if (typeof req.body?.caption === 'string') photo.caption = field(req.body.caption, 500);
     if (req.body?.visibility === 'private' || req.body?.visibility === 'family') photo.visibility = req.body.visibility;
-    save(); return res.json({ photo });
+    save(); return res.json({ photo: withImage(photo) });
   });
   app.delete('/api/photos/:id', (req, res) => {
     const index = data().photos.findIndex((item) => item.id === req.params.id && item.ownerId === res.locals.user.id);
     if (index < 0) return fail(res, 404, 'NOT_FOUND', '사진을 찾을 수 없습니다.');
     const [removed] = data().photos.splice(index, 1);
-    try { save(); }
-    catch (error) { data().photos.splice(index, 0, removed); throw error; }
+    save();
     if (removed.videoType) removeVideo(removed.id);
     return res.status(204).end();
   });
@@ -206,7 +249,7 @@ export function createApp() {
     if (photo.likes.includes(res.locals.user.id)) photo.likes = photo.likes.filter((item) => item !== res.locals.user.id);
     else {
       photo.likes.push(res.locals.user.id);
-      if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상을' : '사진을'} 좋아해요.`, photo.id);
+      if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상을' : '사진을'} 좋아해요.`, photo.id, undefined, res.locals.user.id, 'Someone liked your album item.');
     }
     save(); return res.json({ likes: photo.likes });
   });
@@ -217,7 +260,7 @@ export function createApp() {
     if (!body) return fail(res, 400, 'INVALID_INPUT', '댓글을 입력해 주세요.');
     const comment = { id: id(), userId: res.locals.user.id, name: res.locals.user.name, body, createdAt: new Date().toISOString() };
     (photo.comments ??= []).push(comment);
-    if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상' : '사진'}에 댓글을 남겼어요.`, photo.id);
+    if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상' : '사진'}에 댓글을 남겼어요.`, photo.id, undefined, res.locals.user.id, 'New comment on your album item.');
     save(); return res.status(201).json({ comment });
   });
 
