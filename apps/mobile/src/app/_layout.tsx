@@ -24,7 +24,7 @@ function AppShell() {
       }}>
         <Tabs.Screen name="index" options={{ title: '홈', tabBarIcon: () => <Text>⌂</Text> }} />
         <Tabs.Screen name="album" options={{ title: '앨범', tabBarIcon: () => <Text>▧</Text> }} />
-        <Tabs.Screen name="care" options={{ title: '육아기록', tabBarIcon: () => <Text>♡</Text> }} />
+        <Tabs.Screen name="care" options={{ title: '기록', tabBarIcon: () => <Text>♡</Text> }} />
         <Tabs.Screen name="notifications" options={{ title: '알림', tabBarIcon: () => <Text>♧</Text> }} />
         <Tabs.Screen name="profile" options={{ title: '설정', tabBarIcon: () => <Text>☻</Text> }} />
       </Tabs>

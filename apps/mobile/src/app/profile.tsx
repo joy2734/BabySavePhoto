@@ -92,6 +92,6 @@ function ProfileForm() {
     <SectionTitle title="계정" />
     <Button title="로그아웃" secondary onPress={() => void logout()} />
     <View style={{ height: 20 }} />
-    <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18 }}>현재 데이터는 개발 서버에 저장됩니다. AI 생성과 결제 기능은 후속 개발 단계입니다.</Text>
+    <Text style={{ color: colors.muted, fontSize: 12, lineHeight: 18 }}>현재 데이터는 개발 서버에 저장됩니다.</Text>
   </Page>;
 }

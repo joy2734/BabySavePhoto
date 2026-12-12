@@ -1,10 +1,10 @@
 export type User = { id: string; email: string; name: string };
 export type Child = { id: string; ownerId: string; name: string; birthDate: string | null; dueDate?: string; avatar?: string; createdAt: string };
-export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: { id: string; userId: string; name: string; body: string; createdAt: string }[] };
+export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; videoType?: 'video/mp4' | 'video/quicktime'; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: { id: string; userId: string; name: string; body: string; createdAt: string }[] };
 export type Care = { id: string; childId: string; type: 'feeding' | 'sleep' | 'diaper'; startedAt: string; endedAt?: string; detail: string; amountMl?: number; memo: string };
 export type Notification = { id: string; childId: string; photoId?: string; message: string; createdAt: string; readAt?: string };
 
-const baseUrl = (process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/$/, '');
+export const baseUrl = (process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000').replace(/\/$/, '');
 export async function api<T>(path: string, options: { method?: string; token?: string; body?: object } = {}): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);

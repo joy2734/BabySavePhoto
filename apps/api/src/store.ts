@@ -5,15 +5,16 @@ import { dirname, resolve } from 'node:path';
 export type User = { id: string; email: string; name: string; passwordHash: string; createdAt: string };
 export type Child = { id: string; ownerId: string; memberIds: string[]; name: string; birthDate: string | null; dueDate?: string; avatar?: string; createdAt: string };
 export type Comment = { id: string; userId: string; name: string; body: string; createdAt: string };
-export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: Comment[]; createdAt: string };
+export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; videoType?: 'video/mp4' | 'video/quicktime'; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: Comment[]; createdAt: string };
 export type Care = { id: string; childId: string; ownerId: string; type: 'feeding' | 'sleep' | 'diaper'; startedAt: string; endedAt?: string; detail: string; amountMl?: number; memo: string; createdAt: string };
 type Session = { token: string; userId: string; expiresAt: string };
 export type Invite = { code: string; childId: string; expiresAt: string };
 export type Notification = { id: string; userId: string; childId: string; photoId?: string; message: string; createdAt: string; readAt?: string };
-type Database = { users: User[]; children: Child[]; photos: Photo[]; care: Care[]; sessions: Session[]; invites: Invite[]; notifications: Notification[] };
+export type DiaryEntry = { id: string; childId: string; date: string; body: string; createdAt: string };
+type Database = { diary: DiaryEntry[]; users: User[]; children: Child[]; photos: Photo[]; care: Care[]; sessions: Session[]; invites: Invite[]; notifications: Notification[] };
 
 const file = resolve(process.env.DATA_FILE ?? 'data/app.json');
-const empty = (): Database => ({ users: [], children: [], photos: [], care: [], sessions: [], invites: [], notifications: [] });
+const empty = (): Database => ({ diary: [], users: [], children: [], photos: [], care: [], sessions: [], invites: [], notifications: [] });
 let db: Database;
 try { db = { ...empty(), ...JSON.parse(readFileSync(file, 'utf8')) }; } catch (error) {
   if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;

@@ -1,3 +1,4 @@
+import { isVideo, removeVideo, storeVideo, videoPath } from './video.js';
 import { randomBytes } from 'node:crypto';
 import cors from 'cors';
 import express, { type Request, type Response } from 'express';
@@ -109,6 +110,8 @@ export function createApp() {
     if (!child) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
     const name = field(req.body?.name ?? child.name, 50);
     const dates = childDates({ ...child, ...req.body });
+    if (child.dueDate && !dates?.dueDate && data().diary.some(entry => entry.childId === child.id))
+      return fail(res, 400, 'DUE_DATE_REQUIRED', '임신 일기가 있는 아이는 출산예정일을 유지해 주세요.');
     if (!name || !dates || (child.birthDate && !dates.birthDate)) return fail(res, 400, 'INVALID_INPUT', '아이 이름과 날짜를 확인해 주세요.');
     const avatar = req.body?.avatar;
     if (avatar != null && !validImageData(avatar)) return fail(res, 400, 'INVALID_IMAGE', '프로필 사진 형식이나 용량을 확인해 주세요.');
@@ -142,6 +145,31 @@ export function createApp() {
     return res.json({ members: data().users.filter((user) => user.id === child.ownerId || child.memberIds?.includes(user.id)).map(publicUser) });
   });
 
+  app.post('/api/children/:id/videos', (req, res, next) => {
+    if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
+    next();
+  }, express.raw({ type: ['video/mp4', 'video/quicktime'], limit: '30mb', inflate: false }), (req, res) => {
+    const videoType = req.get('Content-Type')?.split(';')[0];
+    if ((videoType !== 'video/mp4' && videoType !== 'video/quicktime') || !Buffer.isBuffer(req.body) || !isVideo(req.body))
+      return fail(res, 400, 'INVALID_VIDEO', 'MP4 또는 MOV 동영상을 선택해 주세요.');
+    const now = new Date().toISOString();
+    const photo: import('./store.js').Photo = {
+      id: id(), childId: req.params.id, ownerId: res.locals.user.id, videoType, dataUri: '',
+      takenAt: now, createdAt: now, caption: '', favorite: false, visibility: 'private', likes: [], comments: [],
+    };
+    storeVideo(photo.id, req.body);
+    data().photos.push(photo);
+    try { save(); }
+    catch (error) { data().photos.pop(); removeVideo(photo.id); throw error; }
+    return res.status(201).json({ photo });
+  });
+  app.get('/api/photos/:id/video', (req, res) => {
+    const item = data().photos.find(photo => photo.id === req.params.id && canViewPhoto(res.locals.user.id, photo));
+    if (!item?.videoType) return fail(res, 404, 'NOT_FOUND', '동영상을 찾을 수 없습니다.');
+    res.set({ 'Content-Type': item.videoType, 'Cache-Control': 'private, no-store' });
+    return res.sendFile(videoPath(item.id));
+  });
+
   app.get('/api/children/:id/photos', (req, res) => {
     if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
     return res.json({ photos: data().photos.filter((photo) => photo.childId === req.params.id && canViewPhoto(res.locals.user.id, photo)).sort((a, b) => b.takenAt.localeCompare(a.takenAt)) });
@@ -165,7 +193,11 @@ export function createApp() {
   app.delete('/api/photos/:id', (req, res) => {
     const index = data().photos.findIndex((item) => item.id === req.params.id && item.ownerId === res.locals.user.id);
     if (index < 0) return fail(res, 404, 'NOT_FOUND', '사진을 찾을 수 없습니다.');
-    data().photos.splice(index, 1); save(); return res.status(204).end();
+    const [removed] = data().photos.splice(index, 1);
+    try { save(); }
+    catch (error) { data().photos.splice(index, 0, removed); throw error; }
+    if (removed.videoType) removeVideo(removed.id);
+    return res.status(204).end();
   });
   app.post('/api/photos/:id/likes', (req, res) => {
     const photo = data().photos.find((item) => item.id === req.params.id && canViewPhoto(res.locals.user.id, item));
@@ -174,7 +206,7 @@ export function createApp() {
     if (photo.likes.includes(res.locals.user.id)) photo.likes = photo.likes.filter((item) => item !== res.locals.user.id);
     else {
       photo.likes.push(res.locals.user.id);
-      if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 사진을 좋아해요.`, photo.id);
+      if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상을' : '사진을'} 좋아해요.`, photo.id);
     }
     save(); return res.json({ likes: photo.likes });
   });
@@ -185,8 +217,47 @@ export function createApp() {
     if (!body) return fail(res, 400, 'INVALID_INPUT', '댓글을 입력해 주세요.');
     const comment = { id: id(), userId: res.locals.user.id, name: res.locals.user.name, body, createdAt: new Date().toISOString() };
     (photo.comments ??= []).push(comment);
-    if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 사진에 댓글을 남겼어요.`, photo.id);
+    if (photo.ownerId !== res.locals.user.id) notify(photo.ownerId, photo.childId, `${res.locals.user.name}님이 ${photo.videoType ? '동영상' : '사진'}에 댓글을 남겼어요.`, photo.id);
     save(); return res.status(201).json({ comment });
+  });
+
+  const diaryPath = '/api/children/:id/diary';
+  app.use(diaryPath, (req, res, next) => {
+    const child = data().children.find(item => item.id === req.params.id && item.ownerId === res.locals.user.id);
+    if (!child?.dueDate) return fail(res, 404, 'NOT_FOUND', '임신 일기를 찾을 수 없습니다.');
+    res.locals.diaryChild = child;
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  });
+  app.get(diaryPath, (_req, res) => {
+    const entries = data().diary.filter(entry => entry.childId === res.locals.diaryChild.id)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
+    return res.json({ entries });
+  });
+  function writeEntry(req: Request, res: Response) {
+    const child = res.locals.diaryChild;
+    const existing = data().diary.find(item => item.childId === child.id && item.id === req.params.entryId);
+    if (req.method === 'PATCH' && !existing) return fail(res, 404, 'NOT_FOUND', '일기를 찾을 수 없습니다.');
+    const date = req.body?.date;
+    const body = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+    if (typeof date !== 'string' || !validDate(date) || date > today || (child.birthDate && date > child.birthDate))
+      return fail(res, 400, 'INVALID_DATE', '오늘과 출생일을 넘지 않는 날짜를 입력해 주세요.');
+    if (!body || body.length > 2000) return fail(res, 400, 'INVALID_INPUT', '일기는 1~2,000자로 작성해 주세요.');
+    const entry = existing ?? { id: id(), childId: child.id, createdAt: new Date().toISOString(), date, body };
+    if (existing) Object.assign(existing, { date, body });
+    else data().diary.push(entry);
+    save();
+    return res.status(existing ? 200 : 201).json({ entry });
+  }
+  app.post(diaryPath, writeEntry);
+  app.patch(diaryPath + '/:entryId', writeEntry);
+  app.delete(diaryPath + '/:entryId', (req, res) => {
+    const index = data().diary.findIndex(entry => entry.childId === res.locals.diaryChild.id && entry.id === req.params.entryId);
+    if (index < 0) return fail(res, 404, 'NOT_FOUND', '일기를 찾을 수 없습니다.');
+    data().diary.splice(index, 1);
+    save();
+    return res.status(204).end();
   });
 
   app.get('/api/children/:id/care', (req, res) => {
@@ -213,7 +284,7 @@ export function createApp() {
 
   app.use((_req, res) => fail(res, 404, 'NOT_FOUND', '요청한 주소를 찾을 수 없습니다.'));
   app.use((error: Error, _req: Request, res: Response, _next: express.NextFunction) => {
-    if ('type' in error && error.type === 'entity.too.large') return fail(res, 413, 'TOO_LARGE', '사진 용량이 너무 큽니다.');
+    if ('type' in error && error.type === 'entity.too.large') return fail(res, 413, 'TOO_LARGE', '파일 용량이 너무 큽니다.');
     if ('type' in error && error.type === 'entity.parse.failed') return fail(res, 400, 'INVALID_JSON', '요청 형식을 확인해 주세요.');
     console.error(error); return fail(res, 500, 'INTERNAL_ERROR', '서버 오류가 발생했습니다.');
   });
