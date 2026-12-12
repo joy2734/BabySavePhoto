@@ -51,7 +51,7 @@ export default function CareScreen() {
   return <Page>
     <Heading eyebrow="DAILY CARE" title="육아 기록" subtitle="수유, 수면, 배변을 간편하게 남겨요." />
     <ChildPicker />
-    {!selectedChild ? <Empty title="아이를 먼저 등록해 주세요" detail="홈에서 아이 프로필을 만들면 기록을 시작할 수 있어요." /> : selectedChild.ownerId !== user?.id ? <Empty title="보호자 전용 기록이에요" detail="가족에게 공유된 사진은 앨범에서 볼 수 있어요." /> : <>
+    {!selectedChild ? <Empty title="아이를 먼저 등록해 주세요" detail="홈에서 아이 프로필을 만들면 기록을 시작할 수 있어요." /> : !selectedChild.birthDate ? <Empty title="출산 전이에요" detail="출산 후 보호자가 설정에서 생년월일을 저장하면 기록할 수 있어요." /> : selectedChild.ownerId !== user?.id ? <Empty title="보호자 전용 기록이에요" detail="가족에게 공유된 사진은 앨범에서 볼 수 있어요." /> : <>
       <Card style={{ backgroundColor: colors.pale, borderColor: colors.pale }}><Text style={{ color: colors.green, fontWeight: '800', marginBottom: 14 }}>오늘의 기록</Text><View style={{ flexDirection: 'row', justifyContent: 'space-between' }}><Text style={{ color: colors.ink }}>🍼 수유 {todayRecords.filter((item) => item.type === 'feeding').length}회</Text><Text style={{ color: colors.ink }}>😴 수면 {Math.floor(sleepMinutes / 60)}시간 {sleepMinutes % 60}분</Text><Text style={{ color: colors.ink }}>🧷 배변 {todayRecords.filter((item) => item.type === 'diaper').length}회</Text></View></Card>
       <SectionTitle title="새 기록" />
       <Card>

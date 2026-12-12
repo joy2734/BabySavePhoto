@@ -63,3 +63,30 @@ test('회원별 아이·사진·육아 기록 분리와 입력 검증', async ()
   assert.ok((await request(`/notifications/${alertId}/read`, 'PATCH', token)).json.notification.readAt);
   assert.equal((await request('/me')).status, 401);
 });
+
+test('출산 전 프로필, 가족 권한, 출생 전환과 프로필 사진 삭제', async () => {
+  const register = async (email: string) => (await request('/auth/register', 'POST', undefined, { name: '가족', email, password: 'password123' })).json.token;
+  const owner = await register('owner@example.com');
+  const member = await register('member@example.com');
+  const name = '튼튼이';
+  assert.equal((await request('/children', 'POST', owner, { name, dueDate: '2027-02-29' })).status, 400);
+  const created = await request('/children', 'POST', owner, { name, dueDate: '2027-02-28' });
+  assert.equal(created.status, 201);
+  assert.equal(created.json.child.birthDate, null);
+  const path = '/children/' + created.json.child.id;
+  const patch = (body: object) => request(path, 'PATCH', owner, body);
+  const record = { type: 'diaper', detail: '소변', startedAt: '2026-01-02T10:00:00Z' };
+  assert.equal((await request(path + '/care', 'POST', owner, record)).status, 400);
+  assert.equal((await patch({ avatar: 'data:image/png;base64,YWJj' })).status, 400);
+  const avatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScL/nwAAAABJRU5ErkJggg==';
+  assert.equal((await patch({ avatar })).json.child.avatar, avatar);
+  assert.equal((await request('/children', 'GET', member)).json.children.length, 0);
+  const invite = await request(path + '/invites', 'POST', owner);
+  await request('/family/join', 'POST', member, { code: invite.json.invite.code });
+  assert.equal((await request('/children', 'GET', member)).json.children[0].avatar, avatar);
+  assert.equal((await request(path, 'PATCH', member, { avatar: null })).status, 404);
+  assert.equal((await patch({ birthDate: '2026-01-01' })).json.child.avatar, avatar);
+  assert.equal((await request(path + '/care', 'POST', owner, record)).status, 201);
+  assert.equal((await patch({ birthDate: null })).status, 400);
+  assert.equal((await patch({ avatar: null })).json.child.avatar, undefined);
+});

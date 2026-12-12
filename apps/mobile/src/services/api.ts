@@ -1,5 +1,5 @@
 export type User = { id: string; email: string; name: string };
-export type Child = { id: string; ownerId: string; name: string; birthDate: string; createdAt: string };
+export type Child = { id: string; ownerId: string; name: string; birthDate: string | null; dueDate?: string; avatar?: string; createdAt: string };
 export type Photo = { id: string; childId: string; ownerId: string; dataUri: string; takenAt: string; caption: string; favorite: boolean; visibility: 'private' | 'family'; likes: string[]; comments: { id: string; userId: string; name: string; body: string; createdAt: string }[] };
 export type Care = { id: string; childId: string; type: 'feeding' | 'sleep' | 'diaper'; startedAt: string; endedAt?: string; detail: string; amountMl?: number; memo: string };
 export type Notification = { id: string; childId: string; photoId?: string; message: string; createdAt: string; readAt?: string };

@@ -1,4 +1,4 @@
-import * as ImagePicker from 'expo-image-picker';
+import { pickPhoto } from '@/services/photo';
 import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import { Alert, Image, Modal, Pressable, Text, View } from 'react-native';
@@ -22,22 +22,17 @@ export default function AlbumScreen() {
     catch (cause) { setError(cause instanceof Error ? cause.message : '사진을 불러오지 못했습니다.'); }
   }, [token, selectedChild?.id]);
   useFocusEffect(useCallback(() => { void load(); }, [load]));
-  const addPhoto = async () => {
+  const addPhoto = async (camera = false) => {
     if (!token || !selectedChild) return;
     setError('');
-    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-    if (!permission.granted) { setError('사진 접근 권한이 필요합니다. 기기 설정에서 허용해 주세요.'); return; }
-    const picked = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], allowsEditing: true, quality: 0.55, base64: true, exif: true });
-    if (picked.canceled || !picked.assets[0]) return;
-    const asset = picked.assets[0];
-    if (!asset.base64) { setError('사진을 읽지 못했습니다. 다시 선택해 주세요.'); return; }
-    const mimeType = asset.mimeType === 'image/png' ? 'image/png' : asset.mimeType === 'image/webp' ? 'image/webp' : 'image/jpeg';
     setBusy(true);
     try {
+      const asset = await pickPhoto(camera);
+      if (!asset) return;
       const exifDate = (asset.exif as Record<string, unknown> | null)?.DateTimeOriginal;
       const parsed = typeof exifDate === 'string' ? new Date(exifDate.replace(/^(\d{4}):(\d{2}):(\d{2}) /, '$1-$2-$3T')) : null;
       const takenAt = parsed && !Number.isNaN(parsed.getTime()) ? parsed.toISOString() : new Date().toISOString();
-      await api(`/children/${selectedChild.id}/photos`, { method: 'POST', token, body: { dataUri: `data:${mimeType};base64,${asset.base64}`, takenAt } });
+      await api(`/children/${selectedChild.id}/photos`, { method: 'POST', token, body: { dataUri: asset.dataUri, takenAt } });
       await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : '사진 등록에 실패했습니다.'); }
     finally { setBusy(false); }
@@ -66,7 +61,8 @@ export default function AlbumScreen() {
   const groups = photos.reduce<Record<string, Photo[]>>((acc, photo) => {
     const captured = new Date(photo.takenAt);
     let key = captured.toLocaleDateString('sv-SE').slice(0, 7);
-    if (groupBy === 'age' && selectedChild) {
+    if (groupBy === 'age' && !selectedChild?.birthDate) key = '출생 전';
+    else if (groupBy === 'age' && selectedChild?.birthDate) {
       const [year, month, day] = selectedChild.birthDate.split('-').map(Number);
       const months = (captured.getFullYear() - year) * 12 + captured.getMonth() + 1 - month - (captured.getDate() < day ? 1 : 0);
       key = months < 0 ? '출생 전' : `${months}개월`;
@@ -79,6 +75,7 @@ export default function AlbumScreen() {
     <ChildPicker />
     {!selectedChild ? <Empty title="아이를 먼저 등록해 주세요" detail="홈에서 아이 프로필을 만들면 앨범을 시작할 수 있어요." /> : <>
       <Button title={busy ? '사진 등록 중...' : '+ 사진 추가하기'} onPress={() => void addPhoto()} disabled={busy} />
+      <Button title="카메라로 촬영" secondary onPress={() => void addPhoto(true)} disabled={busy} />
       {!!error && <Text style={{ color: '#C94B4B', marginTop: 12 }}>{error}</Text>}
       {photos.length > 0 && <View style={{ flexDirection: 'row', gap: 8, marginTop: 22 }}><Pressable onPress={() => setGroupBy('date')} style={{ backgroundColor: groupBy === 'date' ? colors.green : colors.pale, borderRadius: 99, paddingHorizontal: 16, paddingVertical: 10 }}><Text style={{ color: groupBy === 'date' ? 'white' : colors.green, fontWeight: '800' }}>날짜별</Text></Pressable><Pressable onPress={() => setGroupBy('age')} style={{ backgroundColor: groupBy === 'age' ? colors.green : colors.pale, borderRadius: 99, paddingHorizontal: 16, paddingVertical: 10 }}><Text style={{ color: groupBy === 'age' ? 'white' : colors.green, fontWeight: '800' }}>개월별</Text></Pressable></View>}
       {photos.length === 0 ? <View style={{ marginTop: 24 }}><Empty title="아직 사진이 없어요" detail="첫 사진을 추가해 성장 앨범을 채워 보세요." /></View> : Object.entries(groups).map(([month, items]) => <View key={month}><SectionTitle title={groupBy === 'date' ? `${month.replace('-', '년 ')}월` : month} /><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>{items.map((photo) => <Pressable key={photo.id} onPress={() => { setSelected(photo); setCaption(photo.caption); }} style={{ width: '31%', position: 'relative' }}><Image source={{ uri: photo.dataUri }} style={{ width: '100%', aspectRatio: 1, borderRadius: 13 }} />{photo.favorite && <Text style={{ position: 'absolute', right: 8, top: 6, color: '#F35E5E', fontSize: 20 }}>♥</Text>}</Pressable>)}</View></View>)}

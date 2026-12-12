@@ -13,6 +13,26 @@ const canViewChild = (userId: string, childId: string) => data().children.some((
 const canViewPhoto = (userId: string, photo: { ownerId: string; childId: string; visibility?: string }) => photo.ownerId === userId || (photo.visibility === 'family' && canViewChild(userId, photo.childId));
 const notify = (userId: string, childId: string, message: string, photoId?: string) => data().notifications.push({ id: id(), userId, childId, ...(photoId ? { photoId } : {}), message, createdAt: new Date().toISOString() });
 
+function validImageData(image: unknown): image is string {
+  if (typeof image !== 'string') return false;
+  const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image);
+  if (!match || image.length > 6_000_000) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  const signature = bytes.subarray(0, 12).toString('hex');
+  const validImage = match[1] === 'jpeg' ? signature.startsWith('ffd8ff') : match[1] === 'png' ? signature.startsWith('89504e470d0a1a0a') : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
+  if (!validImage || bytes.length > 4_500_000) return false;
+  return true;
+}
+
+function childDates(body: { birthDate?: unknown; dueDate?: unknown }) {
+  const { birthDate, dueDate } = body;
+  const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
+  if (birthDate != null && (typeof birthDate !== 'string' || !validDate(birthDate) || birthDate > today)) return null;
+  if (dueDate != null && (typeof dueDate !== 'string' || !validDate(dueDate))) return null;
+  if (!birthDate && !dueDate) return null;
+  return { birthDate: birthDate ?? null, dueDate: dueDate ?? undefined };
+}
+
 export function createApp() {
   const app = express();
   const origins = (process.env.CORS_ORIGINS ?? 'http://localhost:8081').split(',').map((origin) => origin.trim()).filter(Boolean);
@@ -78,17 +98,24 @@ export function createApp() {
 
   app.get('/api/children', (_req, res) => res.json({ children: data().children.filter((child) => child.ownerId === res.locals.user.id || child.memberIds?.includes(res.locals.user.id)) }));
   app.post('/api/children', (req, res) => {
-    const name = field(req.body?.name, 50), birthDate = field(req.body?.birthDate, 10);
-    if (!name || !validDate(birthDate) || Date.parse(birthDate) > Date.now()) return fail(res, 400, 'INVALID_INPUT', '아이 이름과 올바른 생년월일을 입력해 주세요.');
-    const child = { id: id(), ownerId: res.locals.user.id, memberIds: [], name, birthDate, createdAt: new Date().toISOString() };
+    const name = field(req.body?.name, 50);
+    const dates = childDates(req.body ?? {});
+    if (!name || !dates) return fail(res, 400, 'INVALID_INPUT', '아이 이름과 올바른 생년월일 또는 출산예정일을 입력해 주세요.');
+    const child = { id: id(), ownerId: res.locals.user.id, memberIds: [], name, ...dates, createdAt: new Date().toISOString() };
     data().children.push(child); save(); res.status(201).json({ child });
   });
   app.patch('/api/children/:id', (req, res) => {
     const child = data().children.find((item) => item.id === req.params.id && item.ownerId === res.locals.user.id);
     if (!child) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
-    const name = field(req.body?.name, 50), birthDate = field(req.body?.birthDate, 10);
-    if (!name || !validDate(birthDate) || Date.parse(birthDate) > Date.now()) return fail(res, 400, 'INVALID_INPUT', '아이 이름과 올바른 생년월일을 입력해 주세요.');
-    child.name = name; child.birthDate = birthDate; save(); return res.json({ child });
+    const name = field(req.body?.name ?? child.name, 50);
+    const dates = childDates({ ...child, ...req.body });
+    if (!name || !dates || (child.birthDate && !dates.birthDate)) return fail(res, 400, 'INVALID_INPUT', '아이 이름과 날짜를 확인해 주세요.');
+    const avatar = req.body?.avatar;
+    if (avatar != null && !validImageData(avatar)) return fail(res, 400, 'INVALID_IMAGE', '프로필 사진 형식이나 용량을 확인해 주세요.');
+    if (avatar === null) delete child.avatar;
+    else if (avatar !== undefined) child.avatar = avatar;
+    Object.assign(child, dates, { name });
+    save(); return res.json({ child });
   });
 
   app.post('/api/children/:id/invites', (req, res) => {
@@ -122,12 +149,7 @@ export function createApp() {
   app.post('/api/children/:id/photos', (req, res) => {
     if (!canViewChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
     const image = req.body?.dataUri;
-    const match = typeof image === 'string' && /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image);
-    if (!match || image.length > 6_000_000) return fail(res, 400, 'INVALID_IMAGE', '6MB 이하 JPEG, PNG 또는 WebP 사진을 선택해 주세요.');
-    const bytes = Buffer.from(match[2], 'base64');
-    const signature = bytes.subarray(0, 12).toString('hex');
-    const validImage = match[1] === 'jpeg' ? signature.startsWith('ffd8ff') : match[1] === 'png' ? signature.startsWith('89504e470d0a1a0a') : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP';
-    if (!validImage || bytes.length > 4_500_000) return fail(res, 400, 'INVALID_IMAGE', '사진 파일 형식이나 용량을 확인해 주세요.');
+    if (!validImageData(image)) return fail(res, 400, 'INVALID_IMAGE', '4.5MB 이하 JPEG, PNG 또는 WebP 사진을 선택해 주세요.');
     const takenAt = validTime(req.body?.takenAt) ? new Date(req.body.takenAt).toISOString() : new Date().toISOString();
     const photo = { id: id(), childId: req.params.id, ownerId: res.locals.user.id, dataUri: image, takenAt, caption: field(req.body?.caption, 500), favorite: false, visibility: 'private' as const, likes: [], comments: [], createdAt: new Date().toISOString() };
     data().photos.push(photo); save(); return res.status(201).json({ photo });
@@ -173,6 +195,7 @@ export function createApp() {
   });
   app.post('/api/children/:id/care', (req, res) => {
     if (!ownsChild(res.locals.user.id, req.params.id)) return fail(res, 404, 'NOT_FOUND', '아이를 찾을 수 없습니다.');
+    if (!data().children.find(child => child.id === req.params.id)?.birthDate) return fail(res, 400, 'BIRTH_REQUIRED', '생년월일을 등록한 후 기록해 주세요.');
     const type: Care['type'] = req.body?.type;
     const startedAt = field(req.body?.startedAt, 40), endedAt = field(req.body?.endedAt, 40), detail = field(req.body?.detail, 50);
     const amountMl = req.body?.amountMl;
